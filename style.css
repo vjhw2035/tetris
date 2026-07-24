@@ -255,3 +255,39 @@ body {
 .btn-secondary:hover  { background: #444; }
 .btn-muted            { background: transparent; color: #888; border: 1px solid #444; }
 .btn-muted:hover      { background: #1a1a2e; color: #ccc; }
+
+/* ══════════════ 기록 모달 ══════════════ */
+.scores-modal { width: 400px; }
+
+.scores-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.scores-table th {
+  color: #888;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #333;
+  text-align: right;
+}
+.scores-table th:first-child { text-align: center; }
+.scores-table td {
+  padding: 8px 8px;
+  border-bottom: 1px solid #222;
+  text-align: right;
+  color: #ccc;
+}
+.scores-table td:first-child { text-align: center; color: #555; font-weight: bold; }
+.scores-table tr:first-child td:first-child { color: #ffd700; }
+.scores-table tr:nth-child(2) td:first-child { color: #c0c0c0; }
+.scores-table tr:nth-child(3) td:first-child { color: #cd7f32; }
+.scores-table tr.highlight td { color: #fff; background: rgba(43,135,216,0.15); }
+.scores-table .no-scores { text-align: center; color: #555; padding: 24px; }
+
+.rank-result { font-size: 15px; font-weight: bold; min-height: 22px; }
+.rank-result.new-record { color: #ffd700; }
+.rank-result.ranked     { color: #7ecfff; }

@@ -73,16 +73,21 @@ const PIECE_KEYS = Object.keys(PIECES);
 
 // ═══════════════════════════════════════════════════════
 //  피벗 기반 회전
+//  피벗: 회전 시 고정되는 셀 위치 (row, col) — 스폰 기준
+//  J/L/S/T/Z → [1][1],  I → [0][2],  O → 없음
 // ═══════════════════════════════════════════════════════
 const PIVOTS = {
   I: [0, 2],
   O: null,
   T: [1, 1], S: [1, 1], Z: [1, 1], J: [1, 1], L: [1, 1],
 };
+// ═══════════════════════════════════════════════════════
+//  SRS 킥 테이블 (tetris.wiki/Super_Rotation_System 기준)
+//  좌표계 변환: SRS y+ = 위  →  우리 y+ = 아래  ∴ dy = -dy_srs
+//  적용 기준점: 피벗 고정 위치 (test 1 = (0,0) = 피벗 위치 유지)
+// ═══════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════
-//  SRS 킥 테이블
-// ═══════════════════════════════════════════════════════
+// J / L / S / T / Z 공통 킥 테이블
 const _KT = {
   '0>1': [[0,0],[-1,0],[-1,-1],[0, 2],[-1, 2]],
   '1>0': [[0,0],[ 1,0],[ 1, 1],[0,-2],[ 1,-2]],
@@ -92,12 +97,14 @@ const _KT = {
   '3>2': [[0,0],[-1,0],[-1, 1],[0,-2],[-1,-2]],
   '3>0': [[0,0],[-1,0],[-1, 1],[0,-2],[-1,-2]],
   '0>3': [[0,0],[ 1,0],[ 1,-1],[0, 2],[ 1, 2]],
+  // 180 — SRS 미정의, 실용 킥
   '0>2': [[0,0],[0,-1],[1,0],[-1,0],[0,1]],
   '2>0': [[0,0],[0, 1],[1,0],[-1,0],[0,-1]],
   '1>3': [[0,0],[1,0],[0,-1],[0, 1],[-1,0]],
   '3>1': [[0,0],[-1,0],[0,-1],[0, 1],[1,0]],
 };
 
+// I 피스 킥 테이블 (I 전용 SRS)
 const _KI = {
   '0>1': [[0,0],[-2,0],[ 1,0],[-2, 1],[ 1,-2]],
   '1>0': [[0,0],[ 2,0],[-1,0],[ 2,-1],[-1, 2]],
@@ -113,17 +120,20 @@ const _KI = {
   '3>1': [[0,0],[-1,0],[1,0],[0,1],[0,-1]],
 };
 
+// O 피스 — 킥 없음
 const _KO = {};
 ['0>1','1>0','1>2','2>1','2>3','3>2','3>0','0>3','0>2','2>0','1>3','3>1']
   .forEach(k => { _KO[k] = [[0,0]]; });
 
+// 미노별 킥 테이블 맵
 const KICKS = { J:_KT, L:_KT, S:_KT, T:_KT, Z:_KT, I:_KI, O:_KO };
 
+// 회전 후 피벗의 새 로컬 좌표를 계산
 function getNewPivot([pr, pc], shape, type) {
   const R = shape.length, C = shape[0].length;
   if (type === 'cw')  return [pc, R - 1 - pr];
   if (type === 'ccw') return [C - 1 - pc, pr];
-  return [R - 1 - pr, C - 1 - pc];
+  return [R - 1 - pr, C - 1 - pc]; // 180
 }
 
 // ═══════════════════════════════════════════════════════
@@ -145,14 +155,18 @@ let score, level, lines;
 let dropInterval, dropAccumG, lastTime, animId;
 let gameRunning = false, paused = false;
 
+// 홀드
 let holdPiece = null, holdUsed = false;
 
+// DAS / ARR / SDF
 const keysHeld = {};
 let dasTimer = null, arrTimer = null, sdfTimer = null, dasDir = 0;
 
+// 락 딜레이
 let lockTimer  = null;
 let lockResets = 0;
 
+// 7-bag 랜덤
 let bag = [];
 
 // T-스핀 / Back-to-Back
@@ -160,6 +174,7 @@ let lastMoveWasRotation = false;
 let backToBack          = 0;
 let clearEffect         = { lines: [], startTime: 0 };
 
+// 설정 모달 상태
 let settingsAutoPaused = false;
 let settingsFromMenu   = false;
 
@@ -238,7 +253,10 @@ function onFloor() {
 // ═══════════════════════════════════════════════════════
 function startLockDelay() {
   clearTimeout(lockTimer);
-  if (LOCK_DELAY === 0) { lockPiece(); return; }
+  if (LOCK_DELAY === 0) {
+    lockPiece();
+    return;
+  }
   lockTimer = setTimeout(lockPiece, LOCK_DELAY);
 }
 
@@ -247,10 +265,12 @@ function cancelLockDelay() {
   lockTimer = null;
 }
 
+// 이동/회전 성공 시: 아직 바닥이면 타이머 리셋, 들렸으면 타이머 취소
 function onMoved() {
   if (!onFloor()) {
     cancelLockDelay();
     lockResets = 0;
+    // sdf=0이고 아래키를 누른 채 피스가 바닥에서 떨어지면 즉시 재드롭
     if (cfg.sdf === 0 && keysHeld[nk(cfg.keys.softDrop)]) startSDF();
   } else if (lockTimer !== null && lockResets < MAX_LOCK_RESETS) {
     lockResets++;
@@ -259,7 +279,9 @@ function onMoved() {
 }
 
 // T-스핀 감지: 마지막 동작이 회전이고 T피스 주변 4구석 중 3+개 점유 시
-const T_FRONT = [[2,3],[1,3],[0,1],[0,2]]; // state 0/1/2/3별 앞면 구석
+// 구석 인덱스: 0=좌상, 1=우상, 2=좌하, 3=우하
+// 회전 상태별 '앞면' 구석 (T 개구부 방향)
+const T_FRONT = [[2,3],[1,3],[0,1],[0,2]]; // state 0/1/2/3
 
 function detectTSpin() {
   if (current.key !== 'T' || !lastMoveWasRotation || !current.pivot) return null;
@@ -304,11 +326,12 @@ function applyRotation(type) {
 
   if (current.pivot) {
     newPivot = getNewPivot(current.pivot, current.shape, type);
+    // 보드 상의 피벗 위치를 고정시키는 기준 좌표
     baseX = current.x + current.pivot[1] - newPivot[1];
     baseY = current.y + current.pivot[0] - newPivot[0];
   }
 
-  const tKey  = `${current.rot}>${toRot}`;
+  const tKey = `${current.rot}>${toRot}`;
   const kicks = (KICKS[current.key] && KICKS[current.key][tKey]) || [[0,0]];
 
   for (const [kx, ky] of kicks) {
@@ -366,6 +389,7 @@ function clearLines(tspin) {
   const isTSpin = tspin === 'tspin';
   const isMini  = tspin === 'mini';
 
+  // 기본 점수표 (× level)
   const TSPIN_PTS = [400, 800, 1200, 1600];
   const MINI_PTS  = [100, 200, 0, 0];
   const LINE_PTS  = [0, 100, 300, 500, 800];
@@ -385,7 +409,7 @@ function clearLines(tspin) {
   // 화면 효과
   const LINE_NAMES = ['', 'Single', 'Double', 'Triple', 'Quad'];
   const effect = [];
-  if (b2b)    effect.push({ text: `Back-to-Back x${backToBack - 1}`, color: '#ffd700', size: 17 });
+  if (b2b)    effect.push({ text: `Back-to-Back ×${backToBack - 1}`, color: '#ffd700', size: 17 });
   if (isTSpin) {
     effect.push({ text: 'T-Spin', color: '#d899ff', size: 24 });
     if (cleared > 0) effect.push({ text: LINE_NAMES[cleared] ?? 'Triple+', color: '#fff', size: 20 });
@@ -456,7 +480,9 @@ function startDAS(dir) {
 
   const startARR = () => {
     if (cfg.arr === 0) {
-      while (isValid(current.shape, current.x + dir, current.y)) current.x += dir;
+      while (isValid(current.shape, current.x + dir, current.y)) {
+        current.x += dir;
+      }
       onMoved();
     } else {
       arrTimer = setInterval(() => {
@@ -466,8 +492,11 @@ function startDAS(dir) {
     }
   };
 
-  if (cfg.das === 0) startARR();
-  else dasTimer = setTimeout(startARR, cfg.das);
+  if (cfg.das === 0) {
+    startARR();
+  } else {
+    dasTimer = setTimeout(startARR, cfg.das);
+  }
 }
 
 function stopDAS(dir) {
@@ -498,6 +527,7 @@ function startSDF() {
       document.getElementById('scoreVal').textContent = score;
       cancelLockDelay();
     } else if (lockTimer === null) {
+      // 바닥 — 타이머는 유지, 락 딜레이만 시작
       lockResets = 0;
       startLockDelay();
     }
@@ -563,54 +593,25 @@ function drawGhost() {
       }
 }
 
-function drawClearEffect() {
-  if (!clearEffect.lines.length) return;
-  const elapsed = Date.now() - clearEffect.startTime;
-  const DURATION = 2000;
-  if (elapsed >= DURATION) { clearEffect = { lines: [], startTime: 0 }; return; }
-
-  const progress = elapsed / DURATION;
-  let alpha;
-  if (progress < 0.15) alpha = progress / 0.15;
-  else if (progress < 0.7) alpha = 1;
-  else alpha = 1 - (progress - 0.7) / 0.3;
-
-  const yOff = -progress * 40;
-
-  ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  const cx = canvas.width / 2;
-  let cy = canvas.height / 2 + yOff;
-
-  for (const line of clearEffect.lines) {
-    ctx.font = `bold ${line.size}px "Segoe UI", Arial, sans-serif`;
-    ctx.shadowColor = 'rgba(0,0,0,0.8)';
-    ctx.shadowBlur  = 8;
-    ctx.fillStyle = line.color;
-    ctx.fillText(line.text, cx, cy);
-    cy += line.size + 6;
-  }
-  ctx.restore();
-}
-
 function drawBoard() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+  // 격자
   ctx.strokeStyle = '#1a1a1a';
   ctx.lineWidth   = 0.5;
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++)
       ctx.strokeRect(c * BLOCK, r * BLOCK, BLOCK, BLOCK);
 
+  // 고정된 블록
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++)
       if (board[r][c]) drawBlock(ctx, c, r, board[r][c]);
 
+  // 고스트
   drawGhost();
 
+  // 현재 블록 (락 딜레이 중이면 살짝 깜빡임)
   const alpha = (lockTimer !== null) ? (0.6 + 0.4 * Math.abs(Math.sin(Date.now() / 120))) : 1;
   ctx.globalAlpha = alpha;
   for (let r = 0; r < current.shape.length; r++)
@@ -619,6 +620,7 @@ function drawBoard() {
         drawBlock(ctx, current.x + c, current.y + r, current.color);
   ctx.globalAlpha = 1;
 
+  // 회전 축 마커
   if (current.pivot) {
     const [pr, pc] = current.pivot;
     if (current.y + pr >= 0) {
@@ -641,7 +643,44 @@ function drawBoard() {
     }
   }
 
+  // 라인 클리어 효과
   drawClearEffect();
+}
+
+function drawClearEffect() {
+  if (!clearEffect.lines.length) return;
+  const elapsed = Date.now() - clearEffect.startTime;
+  const DURATION = 2000;
+  if (elapsed >= DURATION) { clearEffect = { lines: [], startTime: 0 }; return; }
+
+  const progress = elapsed / DURATION;
+  // 0~30%: 나타남, 30~70%: 유지, 70~100%: 사라짐
+  let alpha;
+  if (progress < 0.15) alpha = progress / 0.15;
+  else if (progress < 0.7) alpha = 1;
+  else alpha = 1 - (progress - 0.7) / 0.3;
+
+  // 위로 살짝 이동
+  const yOff = -progress * 40;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const cx = canvas.width / 2;
+  let cy = canvas.height / 2 + yOff;
+
+  for (const line of clearEffect.lines) {
+    ctx.font = `bold ${line.size}px "Segoe UI", Arial, sans-serif`;
+    // 그림자
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur  = 8;
+    ctx.fillStyle = line.color;
+    ctx.fillText(line.text, cx, cy);
+    cy += line.size + 6;
+  }
+  ctx.restore();
 }
 
 // ═══════════════════════════════════════════════════════
@@ -682,6 +721,7 @@ function togglePause() {
   if (!paused) {
     lastTime   = performance.now();
     dropAccumG = 0;
+    // 언포즈 시 여전히 바닥이면 락 딜레이 재시작
     if (gameRunning && onFloor() && lockTimer === null) {
       lockResets = 0;
       startLockDelay();
@@ -739,10 +779,77 @@ function startGame() {
   animId = requestAnimationFrame(gameLoop);
 }
 
+// ═══════════════════════════════════════════════════════
+//  점수 기록 (localStorage)
+// ═══════════════════════════════════════════════════════
+const SCORES_KEY = 'tetris_scores';
+const MAX_SCORES = 10;
+
+function loadScores() {
+  try { return JSON.parse(localStorage.getItem(SCORES_KEY)) || []; }
+  catch { return []; }
+}
+
+function saveScore(s, ln, lv) {
+  const scores = loadScores();
+  const date   = new Date().toLocaleDateString('ko-KR', { month:'2-digit', day:'2-digit' });
+  scores.push({ score: s, lines: ln, level: lv, date });
+  scores.sort((a, b) => b.score - a.score);
+  scores.splice(MAX_SCORES);
+  localStorage.setItem(SCORES_KEY, JSON.stringify(scores));
+  return scores.findIndex(e => e.score === s && e.date === date && e.level === lv);
+}
+
+function renderScores(highlightIdx = -1) {
+  const scores = loadScores();
+  const tbody  = document.getElementById('scoresList');
+  tbody.innerHTML = '';
+  if (!scores.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="no-scores">기록 없음</td></tr>';
+    return;
+  }
+  const MEDAL = ['🥇','🥈','🥉'];
+  scores.forEach((e, i) => {
+    const tr = document.createElement('tr');
+    if (i === highlightIdx) tr.classList.add('highlight');
+    tr.innerHTML = `
+      <td>${MEDAL[i] ?? (i + 1)}</td>
+      <td>${e.score.toLocaleString()}</td>
+      <td>${e.lines}</td>
+      <td>${e.level}</td>
+      <td>${e.date}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+function openScoresModal(highlightIdx = -1) {
+  renderScores(highlightIdx);
+  document.getElementById('scoresModal').classList.remove('hidden');
+}
+
+function closeScoresModal() {
+  document.getElementById('scoresModal').classList.add('hidden');
+}
+
 function endGame() {
   gameRunning = false;
   stopDAS(); stopSDF(); cancelLockDelay();
-  document.getElementById('finalScore').textContent = score;
+  document.getElementById('finalScore').textContent = score.toLocaleString();
+
+  const rank    = saveScore(score, lines, level);
+  const rankEl  = document.getElementById('rankResult');
+  if (rank === 0) {
+    rankEl.textContent = '🏆 신기록!';
+    rankEl.className   = 'rank-result new-record';
+  } else if (rank < MAX_SCORES) {
+    const MEDAL = ['🥇','🥈','🥉'];
+    rankEl.textContent = `${MEDAL[rank] ?? (rank + 1) + '위'} 달성!`;
+    rankEl.className   = 'rank-result ranked';
+  } else {
+    rankEl.textContent = '';
+    rankEl.className   = 'rank-result';
+  }
+
   document.getElementById('gameoverOverlay').classList.remove('hidden');
 }
 
@@ -766,12 +873,15 @@ function keyLabel(k) {
   return map[k] ?? (k.length === 1 ? k.toUpperCase() : k);
 }
 
-function nk(k)             { return k.toLowerCase(); }
-function keyEq(k, binding) { return nk(k) === nk(binding); }
+// 모든 키 비교는 소문자로 정규화 (대소문자 & Caps Lock 무관)
+function nk(k)               { return k.toLowerCase(); }
+function keyEq(k, binding)   { return nk(k) === nk(binding); }
 
 document.addEventListener('keydown', e => {
-  const k    = e.key;
+  const k  = e.key;
   const nKey = nk(k);
+
+  // keysHeld를 소문자로 저장 → 'z'와 'Z'를 같은 물리 키로 취급
   if (keysHeld[nKey]) return;
   keysHeld[nKey] = true;
 
@@ -803,6 +913,7 @@ document.addEventListener('keyup', e => {
   else if (keyEq(e.key, cfg.keys.softDrop)) stopSDF();
 });
 
+// 창 포커스를 잃으면 눌린 키 상태 초기화 (stuck key 방지)
 window.addEventListener('blur', () => {
   Object.keys(keysHeld).forEach(k => { keysHeld[k] = false; });
   stopDAS();
@@ -815,10 +926,12 @@ window.addEventListener('blur', () => {
 let waitingFor = null;
 let tempKeys   = {};
 
-function fmtMs(v) { return +v === 0 ? '즉시' : v + 'ms'; }
+function fmtMs(v) {
+  return +v === 0 ? '즉시' : v + 'ms';
+}
 
 function openSettings(fromMenu) {
-  settingsFromMenu = !!fromMenu;
+  settingsFromMenu   = !!fromMenu;
   tempKeys = { ...cfg.keys };
   renderKeybinds();
 
@@ -874,6 +987,7 @@ function cancelWaiting() {
   waitingFor = null;
 }
 
+// rebind 키 캡처 (capture phase)
 document.addEventListener('keydown', e => {
   if (!waitingFor) return;
   e.preventDefault(); e.stopPropagation();
@@ -884,12 +998,14 @@ document.addEventListener('keydown', e => {
   waitingFor = null;
 }, true);
 
+// 슬라이더 실시간 레이블
 ['das','arr','sdf'].forEach(id => {
   document.getElementById(id + 'Slider').addEventListener('input', function() {
     document.getElementById(id + 'Label').textContent = fmtMs(this.value);
   });
 });
 
+// 저장
 document.getElementById('saveSettings').addEventListener('click', () => {
   cfg.keys = { ...tempKeys };
   cfg.das  = parseInt(document.getElementById('dasSlider').value);
@@ -900,8 +1016,10 @@ document.getElementById('saveSettings').addEventListener('click', () => {
   closeSettingsModal();
 });
 
+// 닫기
 document.getElementById('closeSettings').addEventListener('click', closeSettingsModal);
 
+// 기본값으로
 document.getElementById('resetDefaults').addEventListener('click', () => {
   tempKeys = { ...DEFAULTS.keys };
   renderKeybinds();
@@ -911,17 +1029,33 @@ document.getElementById('resetDefaults').addEventListener('click', () => {
   });
 });
 
+// 설정 버튼
 document.getElementById('openSettings').addEventListener('click',   () => openSettings(false));
 document.getElementById('menuSettingsBtn').addEventListener('click', () => openSettings(true));
 
+// 모달 배경 클릭
 document.getElementById('settingsModal').addEventListener('click', function(e) {
   if (e.target === this) closeSettingsModal();
 });
 
+// 게임 버튼
 document.getElementById('menuStartBtn').addEventListener('click',   startGame);
 document.getElementById('restartBtn').addEventListener('click',     startGame);
 document.getElementById('gameoverMenuBtn').addEventListener('click', showMainMenu);
 document.getElementById('toMenuBtn').addEventListener('click',      showMainMenu);
+
+// 기록 버튼
+document.getElementById('menuScoresBtn').addEventListener('click',  () => openScoresModal());
+document.getElementById('closeScores').addEventListener('click',    closeScoresModal);
+document.getElementById('clearScores').addEventListener('click', () => {
+  if (confirm('기록을 모두 삭제하시겠습니까?')) {
+    localStorage.removeItem(SCORES_KEY);
+    renderScores();
+  }
+});
+document.getElementById('scoresModal').addEventListener('click', function(e) {
+  if (e.target === this) closeScoresModal();
+});
 
 // ── 조작키 패널 ──
 function updateControlsDisplay() {
