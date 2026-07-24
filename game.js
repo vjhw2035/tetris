@@ -73,8 +73,6 @@ const PIECE_KEYS = Object.keys(PIECES);
 
 // ═══════════════════════════════════════════════════════
 //  피벗 기반 회전
-//  피벗: 회전 시 고정되는 셀 위치 (row, col) — 스폰 기준
-//  J/L/S/T/Z → [1][1],  I → [0][2],  O → 없음
 // ═══════════════════════════════════════════════════════
 const PIVOTS = {
   I: [0, 2],
@@ -83,8 +81,7 @@ const PIVOTS = {
 };
 
 // ═══════════════════════════════════════════════════════
-//  SRS 킥 테이블 (tetris.wiki/Super_Rotation_System 기준)
-//  좌표계 변환: SRS y+ = 위  →  우리 y+ = 아래  ∴ dy = -dy_srs
+//  SRS 킥 테이블
 // ═══════════════════════════════════════════════════════
 const _KT = {
   '0>1': [[0,0],[-1,0],[-1,-1],[0, 2],[-1, 2]],
@@ -148,24 +145,21 @@ let score, level, lines;
 let dropInterval, dropAccumG, lastTime, animId;
 let gameRunning = false, paused = false;
 
-// 홀드
 let holdPiece = null, holdUsed = false;
 
-// DAS / ARR / SDF
 const keysHeld = {};
 let dasTimer = null, arrTimer = null, sdfTimer = null, dasDir = 0;
 
-// 락 딜레이
 let lockTimer  = null;
 let lockResets = 0;
 
-// 7-bag 랜덤
 let bag = [];
 
-// 마지막 동작 추적 (T-스핀 감지용 준비)
+// T-스핀 / Back-to-Back
 let lastMoveWasRotation = false;
+let backToBack          = 0;
+let clearEffect         = { lines: [], startTime: 0 };
 
-// 설정 모달 상태
 let settingsAutoPaused = false;
 let settingsFromMenu   = false;
 
@@ -264,12 +258,35 @@ function onMoved() {
   }
 }
 
+// T-스핀 감지: 마지막 동작이 회전이고 T피스 주변 4구석 중 3+개 점유 시
+const T_FRONT = [[2,3],[1,3],[0,1],[0,2]]; // state 0/1/2/3별 앞면 구석
+
+function detectTSpin() {
+  if (current.key !== 'T' || !lastMoveWasRotation || !current.pivot) return null;
+  const [pr, pc] = current.pivot;
+  const bpy = current.y + pr, bpx = current.x + pc;
+  const corners = [[-1,-1],[-1,+1],[+1,-1],[+1,+1]];
+  const front = T_FRONT[current.rot] ?? [];
+  let occupied = 0, frontOcc = 0;
+  for (let i = 0; i < 4; i++) {
+    const cy = bpy + corners[i][0], cx = bpx + corners[i][1];
+    if (cx < 0 || cx >= COLS || cy >= ROWS || (cy >= 0 && board[cy][cx])) {
+      occupied++;
+      if (front.includes(i)) frontOcc++;
+    }
+  }
+  if (occupied >= 3) return 'tspin';
+  if (occupied === 2 && frontOcc >= 1) return 'mini';
+  return null;
+}
+
 function lockPiece() {
   lockTimer  = null;
   lockResets = 0;
   if (!gameRunning || paused) return;
+  const tspin = detectTSpin();
   merge();
-  clearLines();
+  clearLines(tspin);
   spawnNext();
 }
 
@@ -326,7 +343,7 @@ function merge() {
       }
 }
 
-function clearLines() {
+function clearLines(tspin) {
   let cleared = 0;
   for (let r = ROWS - 1; r >= 0; r--) {
     if (board[r].every(c => c !== 0)) {
@@ -336,12 +353,51 @@ function clearLines() {
       r++;
     }
   }
-  if (!cleared) return;
-  const pts = [0, 100, 300, 500, 800];
-  score += (pts[cleared] ?? 800) * level;
+
   lines += cleared;
   level = Math.floor(lines / 10) + 1;
   dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+
+  if (!cleared && !tspin) {
+    document.getElementById('levelVal').textContent = level;
+    return;
+  }
+
+  const isTSpin = tspin === 'tspin';
+  const isMini  = tspin === 'mini';
+
+  const TSPIN_PTS = [400, 800, 1200, 1600];
+  const MINI_PTS  = [100, 200, 0, 0];
+  const LINE_PTS  = [0, 100, 300, 500, 800];
+  let base = isTSpin ? (TSPIN_PTS[cleared] ?? 1600)
+           : isMini  ? (MINI_PTS[cleared]  ?? 0)
+           :            (LINE_PTS[cleared]  ?? 800);
+
+  // Back-to-Back (+50%)
+  const isHard = (cleared === 4) || (isTSpin && cleared > 0) || (isMini && cleared > 0);
+  const b2b    = isHard && backToBack > 0;
+  if (isHard)        backToBack++;
+  else if (cleared)  backToBack = 0;
+  if (b2b) base = Math.floor(base * 1.5);
+
+  score += base * level;
+
+  // 화면 효과
+  const LINE_NAMES = ['', 'Single', 'Double', 'Triple', 'Quad'];
+  const effect = [];
+  if (b2b)    effect.push({ text: `Back-to-Back x${backToBack - 1}`, color: '#ffd700', size: 17 });
+  if (isTSpin) {
+    effect.push({ text: 'T-Spin', color: '#d899ff', size: 24 });
+    if (cleared > 0) effect.push({ text: LINE_NAMES[cleared] ?? 'Triple+', color: '#fff', size: 20 });
+  } else if (isMini) {
+    effect.push({ text: 'T-Spin Mini', color: '#d899ff', size: 20 });
+    if (cleared > 0) effect.push({ text: LINE_NAMES[cleared] ?? '', color: '#fff', size: 18 });
+  } else if (cleared > 0) {
+    const col = cleared === 4 ? '#00d4ff' : '#fff';
+    effect.push({ text: LINE_NAMES[cleared] ?? 'Quad', color: col, size: 24 });
+  }
+  if (effect.length) clearEffect = { lines: effect, startTime: Date.now() };
+
   document.getElementById('scoreVal').textContent = score;
   document.getElementById('levelVal').textContent = level;
   document.getElementById('linesVal').textContent = lines;
@@ -365,7 +421,7 @@ function hardDrop() {
   lastMoveWasRotation = false;
   document.getElementById('scoreVal').textContent = score;
   merge();
-  clearLines();
+  clearLines(null);
   spawnNext();
 }
 
@@ -507,6 +563,39 @@ function drawGhost() {
       }
 }
 
+function drawClearEffect() {
+  if (!clearEffect.lines.length) return;
+  const elapsed = Date.now() - clearEffect.startTime;
+  const DURATION = 2000;
+  if (elapsed >= DURATION) { clearEffect = { lines: [], startTime: 0 }; return; }
+
+  const progress = elapsed / DURATION;
+  let alpha;
+  if (progress < 0.15) alpha = progress / 0.15;
+  else if (progress < 0.7) alpha = 1;
+  else alpha = 1 - (progress - 0.7) / 0.3;
+
+  const yOff = -progress * 40;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const cx = canvas.width / 2;
+  let cy = canvas.height / 2 + yOff;
+
+  for (const line of clearEffect.lines) {
+    ctx.font = `bold ${line.size}px "Segoe UI", Arial, sans-serif`;
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur  = 8;
+    ctx.fillStyle = line.color;
+    ctx.fillText(line.text, cx, cy);
+    cy += line.size + 6;
+  }
+  ctx.restore();
+}
+
 function drawBoard() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -530,7 +619,6 @@ function drawBoard() {
         drawBlock(ctx, current.x + c, current.y + r, current.color);
   ctx.globalAlpha = 1;
 
-  // 회전 축 마커
   if (current.pivot) {
     const [pr, pc] = current.pivot;
     if (current.y + pr >= 0) {
@@ -552,6 +640,8 @@ function drawBoard() {
       ctx.restore();
     }
   }
+
+  drawClearEffect();
 }
 
 // ═══════════════════════════════════════════════════════
@@ -629,6 +719,8 @@ function startGame() {
   lockTimer = null; lockResets = 0;
   bag = [];
   lastMoveWasRotation = false;
+  backToBack = 0;
+  clearEffect = { lines: [], startTime: 0 };
   Object.keys(keysHeld).forEach(k => delete keysHeld[k]);
   stopDAS(); stopSDF();
 
