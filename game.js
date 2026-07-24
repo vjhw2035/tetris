@@ -7,6 +7,7 @@ const DEFAULTS = {
     right:     'ArrowRight',
     rotateCW:  'ArrowUp',
     rotateCCW: 'z',
+    rotate180: 'a',
     softDrop:  'ArrowDown',
     hardDrop:  ' ',
     hold:      'c',
@@ -24,6 +25,7 @@ const ACTION_LABELS = {
   right:     '오른쪽 이동',
   rotateCW:  '회전 (시계방향)',
   rotateCCW: '회전 (반시계방향)',
+  rotate180: '회전 (180도)',
   softDrop:  '소프트 드롭',
   hardDrop:  '즉시 드롭',
   hold:      '홀드',
@@ -70,20 +72,78 @@ const PIECES = {
 const PIECE_KEYS = Object.keys(PIECES);
 
 // ═══════════════════════════════════════════════════════
+//  피벗 기반 회전
+//  피벗: 회전 시 고정되는 셀 위치 (row, col) — 스폰 기준
+//  J/L/S/T/Z → [1][1],  I → [0][2],  O → 없음
+// ═══════════════════════════════════════════════════════
+const PIVOTS = {
+  I: [0, 2],
+  O: null,
+  T: [1, 1], S: [1, 1], Z: [1, 1], J: [1, 1], L: [1, 1],
+};
+
+// ═══════════════════════════════════════════════════════
+//  SRS 킥 테이블 (tetris.wiki/Super_Rotation_System 기준)
+//  좌표계 변환: SRS y+ = 위  →  우리 y+ = 아래  ∴ dy = -dy_srs
+// ═══════════════════════════════════════════════════════
+const _KT = {
+  '0>1': [[0,0],[-1,0],[-1,-1],[0, 2],[-1, 2]],
+  '1>0': [[0,0],[ 1,0],[ 1, 1],[0,-2],[ 1,-2]],
+  '1>2': [[0,0],[ 1,0],[ 1, 1],[0,-2],[ 1,-2]],
+  '2>1': [[0,0],[-1,0],[-1,-1],[0, 2],[-1, 2]],
+  '2>3': [[0,0],[ 1,0],[ 1,-1],[0, 2],[ 1, 2]],
+  '3>2': [[0,0],[-1,0],[-1, 1],[0,-2],[-1,-2]],
+  '3>0': [[0,0],[-1,0],[-1, 1],[0,-2],[-1,-2]],
+  '0>3': [[0,0],[ 1,0],[ 1,-1],[0, 2],[ 1, 2]],
+  '0>2': [[0,0],[0,-1],[1,0],[-1,0],[0,1]],
+  '2>0': [[0,0],[0, 1],[1,0],[-1,0],[0,-1]],
+  '1>3': [[0,0],[1,0],[0,-1],[0, 1],[-1,0]],
+  '3>1': [[0,0],[-1,0],[0,-1],[0, 1],[1,0]],
+};
+
+const _KI = {
+  '0>1': [[0,0],[-2,0],[ 1,0],[-2, 1],[ 1,-2]],
+  '1>0': [[0,0],[ 2,0],[-1,0],[ 2,-1],[-1, 2]],
+  '1>2': [[0,0],[-1,0],[ 2,0],[-1,-2],[ 2, 1]],
+  '2>1': [[0,0],[ 1,0],[-2,0],[ 1, 2],[-2,-1]],
+  '2>3': [[0,0],[ 2,0],[-1,0],[ 2,-1],[-1, 2]],
+  '3>2': [[0,0],[-2,0],[ 1,0],[-2, 1],[ 1,-2]],
+  '3>0': [[0,0],[ 1,0],[-2,0],[ 1, 2],[-2,-1]],
+  '0>3': [[0,0],[-1,0],[ 2,0],[-1,-2],[ 2, 1]],
+  '0>2': [[0,0],[0,-1],[0,1],[-1,0],[1,0]],
+  '2>0': [[0,0],[0, 1],[0,-1],[1,0],[-1,0]],
+  '1>3': [[0,0],[1,0],[-1,0],[0,-1],[0,1]],
+  '3>1': [[0,0],[-1,0],[1,0],[0,1],[0,-1]],
+};
+
+const _KO = {};
+['0>1','1>0','1>2','2>1','2>3','3>2','3>0','0>3','0>2','2>0','1>3','3>1']
+  .forEach(k => { _KO[k] = [[0,0]]; });
+
+const KICKS = { J:_KT, L:_KT, S:_KT, T:_KT, Z:_KT, I:_KI, O:_KO };
+
+function getNewPivot([pr, pc], shape, type) {
+  const R = shape.length, C = shape[0].length;
+  if (type === 'cw')  return [pc, R - 1 - pr];
+  if (type === 'ccw') return [C - 1 - pc, pr];
+  return [R - 1 - pr, C - 1 - pc];
+}
+
+// ═══════════════════════════════════════════════════════
 //  캔버스
 // ═══════════════════════════════════════════════════════
-const canvas  = document.getElementById('gameCanvas');
-const ctx     = canvas.getContext('2d');
-const nCanvas = document.getElementById('nextCanvas');
-const nCtx    = nCanvas.getContext('2d');
-const hCanvas = document.getElementById('holdCanvas');
-const hCtx    = hCanvas.getContext('2d');
+const canvas       = document.getElementById('gameCanvas');
+const ctx          = canvas.getContext('2d');
+const nextCanvases = [0,1,2,3,4].map(i => document.getElementById('next' + i));
+const nextCtxs     = nextCanvases.map(c => c.getContext('2d'));
+const hCanvas      = document.getElementById('holdCanvas');
+const hCtx         = hCanvas.getContext('2d');
 
 // ═══════════════════════════════════════════════════════
 //  게임 상태 변수
 // ═══════════════════════════════════════════════════════
 let board, current;
-let nextPiece = null;
+let nextPieces = [];
 let score, level, lines;
 let dropInterval, dropAccumG, lastTime, animId;
 let gameRunning = false, paused = false;
@@ -102,6 +162,9 @@ let lockResets = 0;
 // 7-bag 랜덤
 let bag = [];
 
+// 마지막 동작 추적 (T-스핀 감지용 준비)
+let lastMoveWasRotation = false;
+
 // 설정 모달 상태
 let settingsAutoPaused = false;
 let settingsFromMenu   = false;
@@ -118,6 +181,7 @@ function makePiece(key) {
     x: Math.floor((COLS - p.shape[0].length) / 2),
     y: 0,
     rot: 0,
+    pivot: PIVOTS[key] ? [...PIVOTS[key]] : null,
   };
 }
 
@@ -143,6 +207,13 @@ function rotateCCW(shape) {
   const R = shape.length, C = shape[0].length;
   const out = Array.from({ length: C }, () => Array(R).fill(0));
   for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) out[C-1-j][i] = shape[i][j];
+  return out;
+}
+
+function rotate180(shape) {
+  const R = shape.length, C = shape[0].length;
+  const out = Array.from({ length: R }, () => Array(C).fill(0));
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) out[R-1-i][C-1-j] = shape[i][j];
   return out;
 }
 
@@ -186,6 +257,7 @@ function onMoved() {
   if (!onFloor()) {
     cancelLockDelay();
     lockResets = 0;
+    if (cfg.sdf === 0 && keysHeld[nk(cfg.keys.softDrop)]) startSDF();
   } else if (lockTimer !== null && lockResets < MAX_LOCK_RESETS) {
     lockResets++;
     startLockDelay();
@@ -204,17 +276,32 @@ function lockPiece() {
 // ═══════════════════════════════════════════════════════
 //  게임 로직
 // ═══════════════════════════════════════════════════════
-function applyRotation(dir) {
-  const shapeFn = dir === 'cw' ? rotateCW : rotateCCW;
+function applyRotation(type) {
+  const shapeFn = type === 'cw' ? rotateCW : type === 'ccw' ? rotateCCW : rotate180;
+  const delta   = type === 'cw' ? 1 : type === 'ccw' ? 3 : 2;
+  const toRot   = (current.rot + delta) % 4;
   const newShape = shapeFn(current.shape);
-  const delta    = dir === 'cw' ? 1 : 3;
-  const toRot    = (current.rot + delta) % 4;
 
-  for (const dx of [0, -1, 1, -2, 2]) {
-    if (isValid(newShape, current.x + dx, current.y)) {
+  let baseX = current.x, baseY = current.y;
+  let newPivot = null;
+
+  if (current.pivot) {
+    newPivot = getNewPivot(current.pivot, current.shape, type);
+    baseX = current.x + current.pivot[1] - newPivot[1];
+    baseY = current.y + current.pivot[0] - newPivot[0];
+  }
+
+  const tKey  = `${current.rot}>${toRot}`;
+  const kicks = (KICKS[current.key] && KICKS[current.key][tKey]) || [[0,0]];
+
+  for (const [kx, ky] of kicks) {
+    if (isValid(newShape, baseX + kx, baseY + ky)) {
       current.shape = newShape;
-      current.x    += dx;
-      current.rot   = toRot;
+      current.x    = baseX + kx;
+      current.y    = baseY + ky;
+      current.rot  = toRot;
+      if (newPivot) current.pivot = newPivot;
+      lastMoveWasRotation = true;
       onMoved();
       return;
     }
@@ -224,6 +311,7 @@ function applyRotation(dir) {
 function tryMove(dx) {
   if (isValid(current.shape, current.x + dx, current.y)) {
     current.x += dx;
+    lastMoveWasRotation = false;
     onMoved();
   }
 }
@@ -262,16 +350,19 @@ function clearLines() {
 function spawnNext() {
   cancelLockDelay();
   lockResets = 0;
-  current   = nextPiece;
-  nextPiece = nextFromBag();
-  holdUsed  = false;
+  current = nextPieces.shift();
+  nextPieces.push(nextFromBag());
+  holdUsed = false;
+  lastMoveWasRotation = false;
   if (!isValid(current.shape, current.x, current.y)) { endGame(); return; }
+  if (cfg.sdf === 0 && keysHeld[nk(cfg.keys.softDrop)]) startSDF();
 }
 
 function hardDrop() {
   cancelLockDelay();
   lockResets = 0;
   while (isValid(current.shape, current.x, current.y + 1)) { current.y++; score += 2; }
+  lastMoveWasRotation = false;
   document.getElementById('scoreVal').textContent = score;
   merge();
   clearLines();
@@ -281,6 +372,7 @@ function hardDrop() {
 function doHold() {
   if (holdUsed) return;
   holdUsed = true;
+  lastMoveWasRotation = false;
   cancelLockDelay();
 
   const prevHold = holdPiece;
@@ -334,6 +426,7 @@ function startSDF() {
 
   if (cfg.sdf === 0) {
     while (isValid(current.shape, current.x, current.y + 1)) { current.y++; score += 1; }
+    lastMoveWasRotation = false;
     document.getElementById('scoreVal').textContent = score;
     stopSDF();
     if (lockTimer === null) { lockResets = 0; startLockDelay(); }
@@ -344,12 +437,13 @@ function startSDF() {
     if (!gameRunning || paused) return;
     if (isValid(current.shape, current.x, current.y + 1)) {
       current.y++;
+      lastMoveWasRotation = false;
       score += 1;
       document.getElementById('scoreVal').textContent = score;
       cancelLockDelay();
-    } else {
-      stopSDF();
-      if (lockTimer === null) { lockResets = 0; startLockDelay(); }
+    } else if (lockTimer === null) {
+      lockResets = 0;
+      startLockDelay();
     }
   }, cfg.sdf);
 }
@@ -395,7 +489,10 @@ function drawHold() {
 }
 
 function drawNext() {
-  drawMiniPiece(nCtx, nCanvas.width, nCanvas.height, nextPiece, false);
+  for (let i = 0; i < 5; i++) {
+    const c = nextCanvases[i];
+    drawMiniPiece(nextCtxs[i], c.width, c.height, nextPieces[i] || null, false);
+  }
 }
 
 function drawGhost() {
@@ -404,7 +501,7 @@ function drawGhost() {
   if (gy === current.y) return;
   for (let r = 0; r < current.shape.length; r++)
     for (let c = 0; c < current.shape[r].length; c++)
-      if (current.shape[r][c] && current.y + r >= 0) {
+      if (current.shape[r][c] && gy + r >= 0) {
         ctx.fillStyle = 'rgba(255,255,255,0.1)';
         ctx.fillRect((current.x + c) * BLOCK + 1, (gy + r) * BLOCK + 1, BLOCK - 2, BLOCK - 2);
       }
@@ -432,6 +529,29 @@ function drawBoard() {
       if (current.shape[r][c] && current.y + r >= 0)
         drawBlock(ctx, current.x + c, current.y + r, current.color);
   ctx.globalAlpha = 1;
+
+  // 회전 축 마커
+  if (current.pivot) {
+    const [pr, pc] = current.pivot;
+    if (current.y + pr >= 0) {
+      const cx = (current.x + pc) * BLOCK + BLOCK / 2;
+      const cy = (current.y + pr) * BLOCK + BLOCK / 2;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2;
+      const r = 4;
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+      ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
 }
 
 // ═══════════════════════════════════════════════════════
@@ -450,6 +570,7 @@ function gameLoop(ts) {
     dropAccumG = 0;
     if (isValid(current.shape, current.x, current.y + 1)) {
       current.y++;
+      lastMoveWasRotation = false;
       cancelLockDelay();
       lockResets = 0;
     } else if (lockTimer === null) {
@@ -507,6 +628,7 @@ function startGame() {
   holdPiece = null; holdUsed = false;
   lockTimer = null; lockResets = 0;
   bag = [];
+  lastMoveWasRotation = false;
   Object.keys(keysHeld).forEach(k => delete keysHeld[k]);
   stopDAS(); stopSDF();
 
@@ -515,8 +637,10 @@ function startGame() {
   document.getElementById('linesVal').textContent = 0;
   hCtx.clearRect(0, 0, hCanvas.width, hCanvas.height);
 
-  nextPiece = nextFromBag();
-  current   = nextFromBag();
+  nextPieces = [];
+  for (let i = 0; i < 5; i++) nextPieces.push(nextFromBag());
+  current = nextPieces.shift();
+  nextPieces.push(nextFromBag());
 
   gameRunning = true;
   cancelAnimationFrame(animId);
@@ -569,13 +693,14 @@ document.addEventListener('keydown', e => {
 
   if (!gameRunning || paused) return;
 
-  if      (keyEq(k, cfg.keys.left))      { e.preventDefault(); startDAS(-1); }
-  else if (keyEq(k, cfg.keys.right))     { e.preventDefault(); startDAS(+1); }
-  else if (keyEq(k, cfg.keys.rotateCW))  { e.preventDefault(); applyRotation('cw'); }
-  else if (keyEq(k, cfg.keys.rotateCCW)) { e.preventDefault(); applyRotation('ccw'); }
-  else if (keyEq(k, cfg.keys.softDrop))  { e.preventDefault(); startSDF(); }
-  else if (keyEq(k, cfg.keys.hardDrop))  { e.preventDefault(); hardDrop(); }
-  else if (keyEq(k, cfg.keys.hold))      { e.preventDefault(); doHold(); }
+  if      (keyEq(k, cfg.keys.left))       { e.preventDefault(); startDAS(-1); }
+  else if (keyEq(k, cfg.keys.right))      { e.preventDefault(); startDAS(+1); }
+  else if (keyEq(k, cfg.keys.rotateCW))   { e.preventDefault(); applyRotation('cw'); }
+  else if (keyEq(k, cfg.keys.rotateCCW))  { e.preventDefault(); applyRotation('ccw'); }
+  else if (keyEq(k, cfg.keys.rotate180))  { e.preventDefault(); applyRotation('180'); }
+  else if (keyEq(k, cfg.keys.softDrop))   { e.preventDefault(); startSDF(); }
+  else if (keyEq(k, cfg.keys.hardDrop))   { e.preventDefault(); hardDrop(); }
+  else if (keyEq(k, cfg.keys.hold))       { e.preventDefault(); doHold(); }
 });
 
 document.addEventListener('keyup', e => {
@@ -714,6 +839,7 @@ function updateControlsDisplay() {
     <span>${keyLabel(k.left)}/${keyLabel(k.right)}</span> 이동<br>
     <span>${keyLabel(k.rotateCW)}</span> 시계회전<br>
     <span>${keyLabel(k.rotateCCW)}</span> 반시계<br>
+    <span>${keyLabel(k.rotate180)}</span> 180°<br>
     <span>${keyLabel(k.softDrop)}</span> 소프트<br>
     <span>${keyLabel(k.hardDrop)}</span> 즉시<br>
     <span>${keyLabel(k.hold)}</span> 홀드<br>

@@ -88,8 +88,16 @@ body {
   color: #fff;
 }
 
-#holdCanvas  { display: block; margin: 0 auto; }
-#nextCanvas  { display: block; margin: 0 auto; }
+#holdCanvas { display: block; margin: 0 auto; }
+
+.next-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.next-list canvas { display: block; }
+#next0 { margin-bottom: 5px; border-bottom: 1px solid #2a2a4a; padding-bottom: 5px; }
 
 .controls-list            { font-size: 11px; color: #888; line-height: 2.1; }
 .controls-list span       { color: #ccc; font-weight: bold; }
