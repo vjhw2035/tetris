@@ -1,0 +1,726 @@
+// ═══════════════════════════════════════════════════════
+//  기본값 & 설정
+// ═══════════════════════════════════════════════════════
+const DEFAULTS = {
+  keys: {
+    left:      'ArrowLeft',
+    right:     'ArrowRight',
+    rotateCW:  'ArrowUp',
+    rotateCCW: 'z',
+    softDrop:  'ArrowDown',
+    hardDrop:  ' ',
+    hold:      'c',
+    pause:     'p',
+  },
+  das: 150,
+  arr: 50,
+  sdf: 50,
+};
+
+const LOCK_DELAY = 350;
+
+const ACTION_LABELS = {
+  left:      '왼쪽 이동',
+  right:     '오른쪽 이동',
+  rotateCW:  '회전 (시계방향)',
+  rotateCCW: '회전 (반시계방향)',
+  softDrop:  '소프트 드롭',
+  hardDrop:  '즉시 드롭',
+  hold:      '홀드',
+  pause:     '일시정지',
+};
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('tetrisSettings') || '{}');
+    return {
+      keys: { ...DEFAULTS.keys, ...(s.keys || {}) },
+      das:  s.das ?? DEFAULTS.das,
+      arr:  s.arr ?? DEFAULTS.arr,
+      sdf:  s.sdf ?? DEFAULTS.sdf,
+    };
+  } catch {
+    return { ...DEFAULTS, keys: { ...DEFAULTS.keys } };
+  }
+}
+
+function persistSettings(c) {
+  localStorage.setItem('tetrisSettings', JSON.stringify(c));
+}
+
+let cfg = loadSettings();
+
+// ═══════════════════════════════════════════════════════
+//  게임 상수
+// ═══════════════════════════════════════════════════════
+const COLS  = 10;
+const ROWS  = 20;
+const BLOCK = 30;
+const MAX_LOCK_RESETS = 15;
+
+const PIECES = {
+  I: { shape: [[1,1,1,1]],              color: '#00d4ff' },
+  O: { shape: [[1,1],[1,1]],            color: '#ffd700' },
+  T: { shape: [[0,1,0],[1,1,1]],        color: '#a855f7' },
+  S: { shape: [[0,1,1],[1,1,0]],        color: '#22c55e' },
+  Z: { shape: [[1,1,0],[0,1,1]],        color: '#ef4444' },
+  J: { shape: [[1,0,0],[1,1,1]],        color: '#3b82f6' },
+  L: { shape: [[0,0,1],[1,1,1]],        color: '#f97316' },
+};
+const PIECE_KEYS = Object.keys(PIECES);
+
+// ═══════════════════════════════════════════════════════
+//  캔버스
+// ═══════════════════════════════════════════════════════
+const canvas  = document.getElementById('gameCanvas');
+const ctx     = canvas.getContext('2d');
+const nCanvas = document.getElementById('nextCanvas');
+const nCtx    = nCanvas.getContext('2d');
+const hCanvas = document.getElementById('holdCanvas');
+const hCtx    = hCanvas.getContext('2d');
+
+// ═══════════════════════════════════════════════════════
+//  게임 상태 변수
+// ═══════════════════════════════════════════════════════
+let board, current;
+let nextPiece = null;
+let score, level, lines;
+let dropInterval, dropAccumG, lastTime, animId;
+let gameRunning = false, paused = false;
+
+// 홀드
+let holdPiece = null, holdUsed = false;
+
+// DAS / ARR / SDF
+const keysHeld = {};
+let dasTimer = null, arrTimer = null, sdfTimer = null, dasDir = 0;
+
+// 락 딜레이
+let lockTimer  = null;
+let lockResets = 0;
+
+// 7-bag 랜덤
+let bag = [];
+
+// 설정 모달 상태
+let settingsAutoPaused = false;
+let settingsFromMenu   = false;
+
+// ═══════════════════════════════════════════════════════
+//  피스 생성 / 회전
+// ═══════════════════════════════════════════════════════
+function makePiece(key) {
+  const p = PIECES[key];
+  return {
+    key,
+    shape: p.shape.map(r => [...r]),
+    color: p.color,
+    x: Math.floor((COLS - p.shape[0].length) / 2),
+    y: 0,
+    rot: 0,
+  };
+}
+
+function nextFromBag() {
+  if (bag.length === 0) {
+    bag = [...PIECE_KEYS];
+    for (let i = bag.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [bag[i], bag[j]] = [bag[j], bag[i]];
+    }
+  }
+  return makePiece(bag.pop());
+}
+
+function rotateCW(shape) {
+  const R = shape.length, C = shape[0].length;
+  const out = Array.from({ length: C }, () => Array(R).fill(0));
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) out[j][R-1-i] = shape[i][j];
+  return out;
+}
+
+function rotateCCW(shape) {
+  const R = shape.length, C = shape[0].length;
+  const out = Array.from({ length: C }, () => Array(R).fill(0));
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) out[C-1-j][i] = shape[i][j];
+  return out;
+}
+
+// ═══════════════════════════════════════════════════════
+//  보드 / 충돌
+// ═══════════════════════════════════════════════════════
+function createBoard() {
+  return Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+}
+
+function isValid(shape, ox, oy) {
+  for (let r = 0; r < shape.length; r++)
+    for (let c = 0; c < shape[r].length; c++)
+      if (shape[r][c]) {
+        const nx = ox + c, ny = oy + r;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return false;
+        if (ny >= 0 && board[ny][nx]) return false;
+      }
+  return true;
+}
+
+function onFloor() {
+  return !isValid(current.shape, current.x, current.y + 1);
+}
+
+// ═══════════════════════════════════════════════════════
+//  락 딜레이
+// ═══════════════════════════════════════════════════════
+function startLockDelay() {
+  clearTimeout(lockTimer);
+  if (LOCK_DELAY === 0) { lockPiece(); return; }
+  lockTimer = setTimeout(lockPiece, LOCK_DELAY);
+}
+
+function cancelLockDelay() {
+  clearTimeout(lockTimer);
+  lockTimer = null;
+}
+
+function onMoved() {
+  if (!onFloor()) {
+    cancelLockDelay();
+    lockResets = 0;
+  } else if (lockTimer !== null && lockResets < MAX_LOCK_RESETS) {
+    lockResets++;
+    startLockDelay();
+  }
+}
+
+function lockPiece() {
+  lockTimer  = null;
+  lockResets = 0;
+  if (!gameRunning || paused) return;
+  merge();
+  clearLines();
+  spawnNext();
+}
+
+// ═══════════════════════════════════════════════════════
+//  게임 로직
+// ═══════════════════════════════════════════════════════
+function applyRotation(dir) {
+  const shapeFn = dir === 'cw' ? rotateCW : rotateCCW;
+  const newShape = shapeFn(current.shape);
+  const delta    = dir === 'cw' ? 1 : 3;
+  const toRot    = (current.rot + delta) % 4;
+
+  for (const dx of [0, -1, 1, -2, 2]) {
+    if (isValid(newShape, current.x + dx, current.y)) {
+      current.shape = newShape;
+      current.x    += dx;
+      current.rot   = toRot;
+      onMoved();
+      return;
+    }
+  }
+}
+
+function tryMove(dx) {
+  if (isValid(current.shape, current.x + dx, current.y)) {
+    current.x += dx;
+    onMoved();
+  }
+}
+
+function merge() {
+  for (let r = 0; r < current.shape.length; r++)
+    for (let c = 0; c < current.shape[r].length; c++)
+      if (current.shape[r][c]) {
+        const ny = current.y + r;
+        if (ny < 0) { endGame(); return; }
+        board[ny][current.x + c] = current.color;
+      }
+}
+
+function clearLines() {
+  let cleared = 0;
+  for (let r = ROWS - 1; r >= 0; r--) {
+    if (board[r].every(c => c !== 0)) {
+      board.splice(r, 1);
+      board.unshift(Array(COLS).fill(0));
+      cleared++;
+      r++;
+    }
+  }
+  if (!cleared) return;
+  const pts = [0, 100, 300, 500, 800];
+  score += (pts[cleared] ?? 800) * level;
+  lines += cleared;
+  level = Math.floor(lines / 10) + 1;
+  dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+  document.getElementById('scoreVal').textContent = score;
+  document.getElementById('levelVal').textContent = level;
+  document.getElementById('linesVal').textContent = lines;
+}
+
+function spawnNext() {
+  cancelLockDelay();
+  lockResets = 0;
+  current   = nextPiece;
+  nextPiece = nextFromBag();
+  holdUsed  = false;
+  if (!isValid(current.shape, current.x, current.y)) { endGame(); return; }
+}
+
+function hardDrop() {
+  cancelLockDelay();
+  lockResets = 0;
+  while (isValid(current.shape, current.x, current.y + 1)) { current.y++; score += 2; }
+  document.getElementById('scoreVal').textContent = score;
+  merge();
+  clearLines();
+  spawnNext();
+}
+
+function doHold() {
+  if (holdUsed) return;
+  holdUsed = true;
+  cancelLockDelay();
+
+  const prevHold = holdPiece;
+  holdPiece = { key: current.key, color: current.color,
+                shape: PIECES[current.key].shape.map(r => [...r]) };
+
+  if (prevHold === null) {
+    spawnNext();
+    holdUsed = true;
+  } else {
+    current  = makePiece(prevHold.key);
+    holdUsed = true;
+  }
+  drawHold();
+}
+
+// ═══════════════════════════════════════════════════════
+//  DAS / ARR / SDF
+// ═══════════════════════════════════════════════════════
+function startDAS(dir) {
+  if (dasDir === dir) return;
+  stopDAS();
+  dasDir = dir;
+  tryMove(dir);
+
+  const startARR = () => {
+    if (cfg.arr === 0) {
+      while (isValid(current.shape, current.x + dir, current.y)) current.x += dir;
+      onMoved();
+    } else {
+      arrTimer = setInterval(() => {
+        if (!gameRunning || paused) return;
+        tryMove(dir);
+      }, cfg.arr);
+    }
+  };
+
+  if (cfg.das === 0) startARR();
+  else dasTimer = setTimeout(startARR, cfg.das);
+}
+
+function stopDAS(dir) {
+  if (dir !== undefined && dasDir !== dir) return;
+  dasDir = 0;
+  clearTimeout(dasTimer);  dasTimer = null;
+  clearInterval(arrTimer); arrTimer = null;
+}
+
+function startSDF() {
+  if (sdfTimer) return;
+
+  if (cfg.sdf === 0) {
+    while (isValid(current.shape, current.x, current.y + 1)) { current.y++; score += 1; }
+    document.getElementById('scoreVal').textContent = score;
+    stopSDF();
+    if (lockTimer === null) { lockResets = 0; startLockDelay(); }
+    return;
+  }
+
+  sdfTimer = setInterval(() => {
+    if (!gameRunning || paused) return;
+    if (isValid(current.shape, current.x, current.y + 1)) {
+      current.y++;
+      score += 1;
+      document.getElementById('scoreVal').textContent = score;
+      cancelLockDelay();
+    } else {
+      stopSDF();
+      if (lockTimer === null) { lockResets = 0; startLockDelay(); }
+    }
+  }, cfg.sdf);
+}
+
+function stopSDF() { clearInterval(sdfTimer); sdfTimer = null; }
+
+// ═══════════════════════════════════════════════════════
+//  렌더링
+// ═══════════════════════════════════════════════════════
+function drawBlock(context, x, y, color, size = BLOCK) {
+  context.fillStyle = color;
+  context.fillRect(x * size + 1, y * size + 1, size - 2, size - 2);
+  context.fillStyle = 'rgba(255,255,255,0.15)';
+  context.fillRect(x * size + 1, y * size + 1, size - 2, 4);
+  context.fillRect(x * size + 1, y * size + 1, 4, size - 2);
+}
+
+function drawMiniPiece(context, cw, ch, piece, dimmed) {
+  context.clearRect(0, 0, cw, ch);
+  if (!piece) return;
+  const s    = Math.floor(Math.min(cw, ch) / 4);
+  const xOff = Math.floor((cw - 4 * s) / 2);
+  const yOff = Math.floor((ch - 4 * s) / 2);
+  const ox   = Math.floor((4 - piece.shape[0].length) / 2);
+  const oy   = Math.floor((4 - piece.shape.length)    / 2);
+  context.globalAlpha = dimmed ? 0.35 : 1;
+  for (let r = 0; r < piece.shape.length; r++)
+    for (let c = 0; c < piece.shape[r].length; c++)
+      if (piece.shape[r][c]) {
+        const px = xOff + (ox + c) * s;
+        const py = yOff + (oy + r) * s;
+        context.fillStyle = piece.color;
+        context.fillRect(px + 1, py + 1, s - 2, s - 2);
+        context.fillStyle = 'rgba(255,255,255,0.15)';
+        context.fillRect(px + 1, py + 1, s - 2, 4);
+        context.fillRect(px + 1, py + 1, 4, s - 2);
+      }
+  context.globalAlpha = 1;
+}
+
+function drawHold() {
+  drawMiniPiece(hCtx, hCanvas.width, hCanvas.height, holdPiece, holdUsed);
+}
+
+function drawNext() {
+  drawMiniPiece(nCtx, nCanvas.width, nCanvas.height, nextPiece, false);
+}
+
+function drawGhost() {
+  let gy = current.y;
+  while (isValid(current.shape, current.x, gy + 1)) gy++;
+  if (gy === current.y) return;
+  for (let r = 0; r < current.shape.length; r++)
+    for (let c = 0; c < current.shape[r].length; c++)
+      if (current.shape[r][c] && current.y + r >= 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.1)';
+        ctx.fillRect((current.x + c) * BLOCK + 1, (gy + r) * BLOCK + 1, BLOCK - 2, BLOCK - 2);
+      }
+}
+
+function drawBoard() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = '#1a1a1a';
+  ctx.lineWidth   = 0.5;
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      ctx.strokeRect(c * BLOCK, r * BLOCK, BLOCK, BLOCK);
+
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      if (board[r][c]) drawBlock(ctx, c, r, board[r][c]);
+
+  drawGhost();
+
+  const alpha = (lockTimer !== null) ? (0.6 + 0.4 * Math.abs(Math.sin(Date.now() / 120))) : 1;
+  ctx.globalAlpha = alpha;
+  for (let r = 0; r < current.shape.length; r++)
+    for (let c = 0; c < current.shape[r].length; c++)
+      if (current.shape[r][c] && current.y + r >= 0)
+        drawBlock(ctx, current.x + c, current.y + r, current.color);
+  ctx.globalAlpha = 1;
+}
+
+// ═══════════════════════════════════════════════════════
+//  게임 루프
+// ═══════════════════════════════════════════════════════
+function gameLoop(ts) {
+  if (!gameRunning) return;
+  animId = requestAnimationFrame(gameLoop);
+  if (paused) return;
+
+  const dt = ts - (lastTime || ts);
+  lastTime = ts;
+  dropAccumG += dt;
+
+  if (dropAccumG >= dropInterval) {
+    dropAccumG = 0;
+    if (isValid(current.shape, current.x, current.y + 1)) {
+      current.y++;
+      cancelLockDelay();
+      lockResets = 0;
+    } else if (lockTimer === null) {
+      lockResets = 0;
+      startLockDelay();
+    }
+  }
+
+  drawBoard();
+  drawNext();
+}
+
+// ═══════════════════════════════════════════════════════
+//  일시정지
+// ═══════════════════════════════════════════════════════
+function togglePause() {
+  paused = !paused;
+  document.getElementById('pauseOverlay').classList.toggle('hidden', !paused);
+  if (!paused) {
+    lastTime   = performance.now();
+    dropAccumG = 0;
+    if (gameRunning && onFloor() && lockTimer === null) {
+      lockResets = 0;
+      startLockDelay();
+    }
+  } else {
+    stopDAS();
+    stopSDF();
+    cancelLockDelay();
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+//  화면 전환
+// ═══════════════════════════════════════════════════════
+function showMainMenu() {
+  gameRunning = false;
+  paused      = false;
+  stopDAS(); stopSDF(); cancelLockDelay();
+  cancelAnimationFrame(animId);
+  document.getElementById('gameoverOverlay').classList.add('hidden');
+  document.getElementById('pauseOverlay').classList.add('hidden');
+  document.getElementById('gameArea').classList.remove('active');
+  document.getElementById('mainMenu').style.display = 'flex';
+}
+
+function startGame() {
+  document.getElementById('mainMenu').style.display  = 'none';
+  document.getElementById('gameArea').classList.add('active');
+  document.getElementById('gameoverOverlay').classList.add('hidden');
+
+  board = createBoard();
+  score = 0; level = 1; lines = 0;
+  dropInterval = 1000; dropAccumG = 0; lastTime = null; paused = false;
+  holdPiece = null; holdUsed = false;
+  lockTimer = null; lockResets = 0;
+  bag = [];
+  Object.keys(keysHeld).forEach(k => delete keysHeld[k]);
+  stopDAS(); stopSDF();
+
+  document.getElementById('scoreVal').textContent = 0;
+  document.getElementById('levelVal').textContent = 1;
+  document.getElementById('linesVal').textContent = 0;
+  hCtx.clearRect(0, 0, hCanvas.width, hCanvas.height);
+
+  nextPiece = nextFromBag();
+  current   = nextFromBag();
+
+  gameRunning = true;
+  cancelAnimationFrame(animId);
+  animId = requestAnimationFrame(gameLoop);
+}
+
+function endGame() {
+  gameRunning = false;
+  stopDAS(); stopSDF(); cancelLockDelay();
+  document.getElementById('finalScore').textContent = score;
+  document.getElementById('gameoverOverlay').classList.remove('hidden');
+}
+
+// ═══════════════════════════════════════════════════════
+//  키 입력
+// ═══════════════════════════════════════════════════════
+function keyLabel(k) {
+  const map = {
+    ' ':           'Space',
+    'ArrowLeft':   '←',
+    'ArrowRight':  '→',
+    'ArrowUp':     '↑',
+    'ArrowDown':   '↓',
+    'Shift':       'Shift',
+    'Control':     'Ctrl',
+    'Alt':         'Alt',
+    'Tab':         'Tab',
+    'Enter':       'Enter',
+    'Backspace':   'BS',
+  };
+  return map[k] ?? (k.length === 1 ? k.toUpperCase() : k);
+}
+
+function nk(k)             { return k.toLowerCase(); }
+function keyEq(k, binding) { return nk(k) === nk(binding); }
+
+document.addEventListener('keydown', e => {
+  const k    = e.key;
+  const nKey = nk(k);
+  if (keysHeld[nKey]) return;
+  keysHeld[nKey] = true;
+
+  if (waitingFor) return;
+  if (!document.getElementById('settingsModal').classList.contains('hidden')) return;
+
+  if (keyEq(k, cfg.keys.pause)) {
+    if (gameRunning) { e.preventDefault(); togglePause(); }
+    return;
+  }
+
+  if (!gameRunning || paused) return;
+
+  if      (keyEq(k, cfg.keys.left))      { e.preventDefault(); startDAS(-1); }
+  else if (keyEq(k, cfg.keys.right))     { e.preventDefault(); startDAS(+1); }
+  else if (keyEq(k, cfg.keys.rotateCW))  { e.preventDefault(); applyRotation('cw'); }
+  else if (keyEq(k, cfg.keys.rotateCCW)) { e.preventDefault(); applyRotation('ccw'); }
+  else if (keyEq(k, cfg.keys.softDrop))  { e.preventDefault(); startSDF(); }
+  else if (keyEq(k, cfg.keys.hardDrop))  { e.preventDefault(); hardDrop(); }
+  else if (keyEq(k, cfg.keys.hold))      { e.preventDefault(); doHold(); }
+});
+
+document.addEventListener('keyup', e => {
+  const nKey = nk(e.key);
+  keysHeld[nKey] = false;
+  if      (keyEq(e.key, cfg.keys.left))     stopDAS(-1);
+  else if (keyEq(e.key, cfg.keys.right))    stopDAS(+1);
+  else if (keyEq(e.key, cfg.keys.softDrop)) stopSDF();
+});
+
+window.addEventListener('blur', () => {
+  Object.keys(keysHeld).forEach(k => { keysHeld[k] = false; });
+  stopDAS();
+  stopSDF();
+});
+
+// ═══════════════════════════════════════════════════════
+//  설정 UI
+// ═══════════════════════════════════════════════════════
+let waitingFor = null;
+let tempKeys   = {};
+
+function fmtMs(v) { return +v === 0 ? '즉시' : v + 'ms'; }
+
+function openSettings(fromMenu) {
+  settingsFromMenu = !!fromMenu;
+  tempKeys = { ...cfg.keys };
+  renderKeybinds();
+
+  document.getElementById('dasSlider').value = cfg.das;
+  document.getElementById('arrSlider').value = cfg.arr;
+  document.getElementById('sdfSlider').value = cfg.sdf;
+  document.getElementById('dasLabel').textContent = fmtMs(cfg.das);
+  document.getElementById('arrLabel').textContent = fmtMs(cfg.arr);
+  document.getElementById('sdfLabel').textContent = fmtMs(cfg.sdf);
+
+  document.getElementById('settingsModal').classList.remove('hidden');
+
+  settingsAutoPaused = gameRunning && !paused;
+  if (settingsAutoPaused) togglePause();
+}
+
+function closeSettingsModal() {
+  cancelWaiting();
+  document.getElementById('settingsModal').classList.add('hidden');
+  if (!settingsFromMenu && settingsAutoPaused && gameRunning && paused) {
+    togglePause();
+  }
+  settingsAutoPaused = false;
+}
+
+function renderKeybinds() {
+  const list = document.getElementById('keybindList');
+  list.innerHTML = '';
+  for (const [action, label] of Object.entries(ACTION_LABELS)) {
+    const row = document.createElement('div');
+    row.className = 'keybind-row';
+    row.innerHTML = `
+      <span class="keybind-label">${label}</span>
+      <button class="keybind-btn" data-action="${action}">${keyLabel(tempKeys[action])}</button>
+    `;
+    row.querySelector('button').addEventListener('click', () => startWaiting(action));
+    list.appendChild(row);
+  }
+}
+
+function startWaiting(action) {
+  cancelWaiting();
+  waitingFor = action;
+  const btn = document.querySelector(`.keybind-btn[data-action="${action}"]`);
+  btn.textContent = '키를 누르세요...';
+  btn.classList.add('waiting');
+}
+
+function cancelWaiting() {
+  if (!waitingFor) return;
+  const btn = document.querySelector(`.keybind-btn[data-action="${waitingFor}"]`);
+  if (btn) { btn.textContent = keyLabel(tempKeys[waitingFor]); btn.classList.remove('waiting'); }
+  waitingFor = null;
+}
+
+document.addEventListener('keydown', e => {
+  if (!waitingFor) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.key === 'Escape') { cancelWaiting(); return; }
+  tempKeys[waitingFor] = e.key;
+  const btn = document.querySelector(`.keybind-btn[data-action="${waitingFor}"]`);
+  if (btn) { btn.textContent = keyLabel(e.key); btn.classList.remove('waiting'); }
+  waitingFor = null;
+}, true);
+
+['das','arr','sdf'].forEach(id => {
+  document.getElementById(id + 'Slider').addEventListener('input', function() {
+    document.getElementById(id + 'Label').textContent = fmtMs(this.value);
+  });
+});
+
+document.getElementById('saveSettings').addEventListener('click', () => {
+  cfg.keys = { ...tempKeys };
+  cfg.das  = parseInt(document.getElementById('dasSlider').value);
+  cfg.arr  = parseInt(document.getElementById('arrSlider').value);
+  cfg.sdf  = parseInt(document.getElementById('sdfSlider').value);
+  persistSettings(cfg);
+  updateControlsDisplay();
+  closeSettingsModal();
+});
+
+document.getElementById('closeSettings').addEventListener('click', closeSettingsModal);
+
+document.getElementById('resetDefaults').addEventListener('click', () => {
+  tempKeys = { ...DEFAULTS.keys };
+  renderKeybinds();
+  ['das','arr','sdf'].forEach(id => {
+    document.getElementById(id + 'Slider').value = DEFAULTS[id];
+    document.getElementById(id + 'Label').textContent = fmtMs(DEFAULTS[id]);
+  });
+});
+
+document.getElementById('openSettings').addEventListener('click',   () => openSettings(false));
+document.getElementById('menuSettingsBtn').addEventListener('click', () => openSettings(true));
+
+document.getElementById('settingsModal').addEventListener('click', function(e) {
+  if (e.target === this) closeSettingsModal();
+});
+
+document.getElementById('menuStartBtn').addEventListener('click',   startGame);
+document.getElementById('restartBtn').addEventListener('click',     startGame);
+document.getElementById('gameoverMenuBtn').addEventListener('click', showMainMenu);
+document.getElementById('toMenuBtn').addEventListener('click',      showMainMenu);
+
+// ── 조작키 패널 ──
+function updateControlsDisplay() {
+  const k  = cfg.keys;
+  const el = document.getElementById('controlsDisplay');
+  el.innerHTML = `<h3>조작키</h3>
+    <span>${keyLabel(k.left)}/${keyLabel(k.right)}</span> 이동<br>
+    <span>${keyLabel(k.rotateCW)}</span> 시계회전<br>
+    <span>${keyLabel(k.rotateCCW)}</span> 반시계<br>
+    <span>${keyLabel(k.softDrop)}</span> 소프트<br>
+    <span>${keyLabel(k.hardDrop)}</span> 즉시<br>
+    <span>${keyLabel(k.hold)}</span> 홀드<br>
+    <span>${keyLabel(k.pause)}</span> 일시정지`;
+
+  document.getElementById('pauseHint').textContent =
+    `[${keyLabel(k.pause)}] 키를 눌러 재개하세요`;
+}
+
+updateControlsDisplay();

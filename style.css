@@ -1,0 +1,249 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #0f0f1a;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  font-family: 'Segoe UI', Arial, sans-serif;
+  color: #fff;
+}
+
+/* ══════════════ 메인 메뉴 ══════════════ */
+#mainMenu {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+#mainMenu h1 {
+  font-size: 72px;
+  font-weight: 900;
+  letter-spacing: 8px;
+  background: linear-gradient(135deg, #e74c3c, #f39c12, #2ecc71, #3498db, #9b59b6);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  margin-bottom: 12px;
+}
+
+#mainMenu .subtitle {
+  font-size: 14px;
+  color: #555;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  margin-top: -16px;
+  margin-bottom: 16px;
+}
+
+.menu-btn {
+  width: 220px;
+  padding: 14px 0;
+  font-size: 16px;
+  font-weight: bold;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  letter-spacing: 1px;
+  transition: transform 0.1s, background 0.2s;
+}
+.menu-btn:active { transform: scale(0.97); }
+.menu-btn-primary           { background: #2b87d8; color: #fff; }
+.menu-btn-primary:hover     { background: #1a6eb5; }
+.menu-btn-secondary         { background: #252540; color: #ccc; border: 1px solid #444; }
+.menu-btn-secondary:hover   { background: #33335a; }
+
+/* ══════════════ 게임 화면 ══════════════ */
+#gameArea { display: none; gap: 24px; align-items: flex-start; }
+#gameArea.active { display: flex; }
+
+.left-panel,
+.right-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 130px;
+}
+
+#gameCanvas { border: 2px solid #333; background: #111; display: block; }
+
+.panel-box {
+  background: #1a1a2e;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 12px;
+}
+.panel-box h3 {
+  font-size: 11px;
+  color: #888;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 8px;
+}
+.panel-box .value {
+  font-size: 22px;
+  font-weight: bold;
+  color: #fff;
+}
+
+#holdCanvas  { display: block; margin: 0 auto; }
+#nextCanvas  { display: block; margin: 0 auto; }
+
+.controls-list            { font-size: 11px; color: #888; line-height: 2.1; }
+.controls-list span       { color: #ccc; font-weight: bold; }
+
+.icon-btn {
+  width: 100%;
+  background: #1a1a2e;
+  border: 1px solid #333;
+  border-radius: 8px;
+  color: #ccc;
+  padding: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: background 0.2s;
+}
+.icon-btn:hover { background: #252540; }
+
+/* ══════════════ 오버레이 (게임오버, 일시정지) ══════════════ */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  z-index: 10;
+}
+.overlay h2 { font-size: 32px; font-weight: 900; letter-spacing: 4px; color: #fff; }
+.overlay p  { font-size: 14px; color: #888; }
+
+.hidden { display: none !important; }
+
+.btn {
+  background: #2b87d8;
+  color: white;
+  border: none;
+  padding: 12px 32px;
+  font-size: 15px;
+  font-weight: bold;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.2s;
+  letter-spacing: 1px;
+}
+.btn:hover { background: #1a6eb5; }
+
+.btn-ghost {
+  background: transparent;
+  color: #888;
+  border: 1px solid #444;
+  padding: 10px 24px;
+  font-size: 13px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.btn-ghost:hover { background: #1a1a2e; color: #ccc; }
+
+/* ══════════════ 설정 모달 ══════════════ */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 20;
+}
+
+.modal {
+  background: #1a1a2e;
+  border: 1px solid #444;
+  border-radius: 12px;
+  padding: 28px 32px;
+  width: 440px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.modal h2 {
+  font-size: 18px;
+  margin-bottom: 20px;
+  color: #fff;
+  border-bottom: 1px solid #333;
+  padding-bottom: 12px;
+}
+
+.settings-section           { margin-bottom: 22px; }
+.settings-section h4 {
+  font-size: 11px;
+  color: #888;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 12px;
+}
+
+.keybind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.keybind-label { font-size: 13px; color: #ccc; flex: 1; }
+
+.keybind-btn {
+  background: #252540;
+  border: 1px solid #555;
+  border-radius: 6px;
+  color: #fff;
+  padding: 6px 14px;
+  min-width: 90px;
+  text-align: center;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: bold;
+  transition: background 0.15s, border-color 0.15s;
+}
+.keybind-btn:hover    { background: #33335a; }
+.keybind-btn.waiting  { background: #2b87d8; border-color: #5aabf0; animation: pulse 0.8s infinite; }
+
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+
+.slider-row               { margin-bottom: 14px; }
+.slider-row label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #ccc;
+  margin-bottom: 6px;
+}
+.slider-row label span {
+  color: #2b87d8;
+  font-weight: bold;
+  min-width: 55px;
+  text-align: right;
+}
+.slider-row input[type="range"] { width: 100%; accent-color: #2b87d8; cursor: pointer; }
+.slider-hint { font-size: 11px; color: #555; margin-top: 4px; }
+
+.modal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid #333;
+}
+.modal-footer-right { display: flex; gap: 10px; }
+
+.btn-sm { padding: 8px 20px; font-size: 13px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; }
+.btn-primary          { background: #2b87d8; color: #fff; }
+.btn-primary:hover    { background: #1a6eb5; }
+.btn-secondary        { background: #333; color: #ccc; }
+.btn-secondary:hover  { background: #444; }
+.btn-muted            { background: transparent; color: #888; border: 1px solid #444; }
+.btn-muted:hover      { background: #1a1a2e; color: #ccc; }
